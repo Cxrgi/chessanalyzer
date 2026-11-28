@@ -45,7 +45,7 @@ const THEMES = {
 // Freie Figurensätze aus dem Lichess-Projekt (Urheber und Lizenzen: assets/pieces/README.md)
 const PIECE_SETS = {
   cburnett: 'Klassisch', chessnut: 'Modern', merida: 'Merida', california: 'California', staunty: 'Staunty',
-  maestro: 'Maestro', fantasy: 'Fantasy', spatial: 'Spatial', papercut: 'Papercut', kontur: 'Kontur', skizze: 'Skizze',
+  maestro: 'Maestro', fantasy: 'Fantasy', spatial: 'Spatial', papercut: 'Papercut', skizze: 'Skizze',
 };
 const DEPTHS = { 12: 'Schnell', 16: 'Normal', 20: 'Tief' };
 // Weitere Einstellungen: [Schlüssel, Überschrift, Auswahl]
