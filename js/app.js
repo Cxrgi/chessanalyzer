@@ -22,6 +22,7 @@ import { materialInfo, flipTurn } from './tactics.js';
 import { classIcon, uiIcon } from './icons.js';
 import { playSound, setSoundEnabled, setVolume } from './sound.js';
 import { DEMO_PGN } from './demo.js';
+import { selectGames, tagRates, playedAt, ownGames } from './stats.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1184,20 +1185,18 @@ async function renderTrainHub() {
   ].join('');
   $('train-grid').innerHTML = html(null);
   trainingSummary().then((t) => { if (S.view === 'trainhub') $('train-grid').innerHTML = html(t); }).catch(() => {});
-  // Schwächen: die häufigsten Fehlerarten der eigenen Partien, sofern es dazu Aufgaben gibt
+  // Schwächen: häufigste Fehlerarten der letzten 30 gespielten Partien (pro Partie), sofern es dazu Aufgaben gibt
   const metas = S.metas || (await db.all('meta').catch(() => [])).map((x) => x.value);
   if (S.view !== 'trainhub') return;
-  const tags = {};
-  for (const m of metas) {
-    if (!m.you || !m.tags) continue;
-    for (const [t, n] of Object.entries(m.tags[m.you] || {})) tags[t] = (tags[t] || 0) + n;
-  }
+  const { games } = selectGames(metas, { range: 'n30' });
+  const { rates } = tagRates(games);
   const seen = new Set();
-  const weak = Object.entries(tags).sort((a, b) => b[1] - a[1])
+  const weak = Object.entries(rates).sort((a, b) => b[1] - a[1])
     .filter(([t]) => TAGS[t] && TAGS[t].theme && !seen.has(TAGS[t].theme) && seen.add(TAGS[t].theme))
     .slice(0, 4);
   $('weak-box').hidden = !weak.length;
-  $('weak-chips').innerHTML = weak.map(([t, n]) => `<button type="button" class="chip" data-theme="${TAGS[t].theme}">${esc(TAGS[t].label)} <small>${n}×</small></button>`).join('');
+  $('weak-basis').textContent = games.length === 1 ? 'Aus deiner letzten Partie.' : `Aus deinen letzten ${games.length} Partien, pro Partie gerechnet.`;
+  $('weak-chips').innerHTML = weak.map(([t, r]) => `<button type="button" class="chip" data-theme="${TAGS[t].theme}">${esc(TAGS[t].label)} <small>${r.toFixed(1).replace('.', ',')} pro Partie</small></button>`).join('');
 }
 
 /** Räumt auf, bevor ein anderer Bereich geöffnet wird (Engine stoppen, Sondermodi beenden). */
@@ -1267,7 +1266,7 @@ function renderHub() {
   let puzzles = 0;
   for (let i = 0; i < 7; i++) puzzles += (act[isoDay(new Date(now.getTime() - i * 86400000))] || {}).puzzles || 0;
   const since = now.getTime() - 7 * 86400000;
-  const recent = (S.metas || []).filter((m) => m.at >= since && m.you && m.acc && m.acc[m.you] != null);
+  const recent = ownGames(S.metas || []).filter((m) => playedAt(m) >= since);
   const avg = recent.length ? recent.reduce((x, m) => x + m.acc[m.you], 0) / recent.length : null;
   const stat = (val, label) => `<div class="week-stat"><b>${val}</b><span>${label}</span></div>`;
   $('week').innerHTML = stat(streak, streak === 1 ? 'Tag in Folge' : 'Tage in Folge')

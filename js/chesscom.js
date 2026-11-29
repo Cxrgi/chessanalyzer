@@ -98,6 +98,7 @@ function buildGame(meta, startFen, moveInputs, clocks) {
     result: meta.result || '*',
     termination: meta.termination || '',
     date: meta.date || '',
+    playedAt: meta.playedAt || null,
     timeControl: meta.timeControl || '',
     timeClass: meta.timeClass || '',
     openingHint: meta.openingHint || '',
@@ -173,6 +174,7 @@ export function gameFromCallback(data, type) {
     result: h.Result || '*',
     termination: g.resultMessage || h.Termination || '',
     date: (h.Date || '').replace(/\./g, '-'),
+    playedAt: playedFromHeaders(h) || (Number(g.endTime) > 0 ? Number(g.endTime) * 1000 : null),
     timeControl: tc,
     timeClass: type === 'daily' ? 'daily' : timeClassOf(tc),
   }, g.initialSetup || h.FEN || START_FEN, decodeTcn(g.moveList), clocks);
@@ -193,6 +195,7 @@ export function gameFromArchive(a) {
     result: pgnHeader(pgn, 'Result') || resultFromArchive(a),
     termination: pgnHeader(pgn, 'Termination'),
     date: (pgnHeader(pgn, 'Date') || '').replace(/\./g, '-'),
+    playedAt: a.end_time ? a.end_time * 1000 : null,
     timeControl: a.time_control || '',
     timeClass: a.time_class || '',
     openingHint: openingFromEcoUrl(a.eco),
@@ -200,6 +203,18 @@ export function gameFromArchive(a) {
   const clocks = a.time_class === 'daily' ? null : parseClocks(pgn);
   if (a.tcn) return buildGame(meta, a.initial_setup || START_FEN, decodeTcn(a.tcn), clocks);
   return gameFromPgn(pgn, meta);
+}
+
+/** Spielzeitpunkt aus den PGN-Kopfzeilen (UTCDate/UTCTime, sonst EndDate/EndTime) in ms – oder null. */
+export function playedFromHeaders(h) {
+  for (const [dk, tk] of [['UTCDate', 'UTCTime'], ['EndDate', 'EndTime']]) {
+    const date = (h[dk] || '').replace(/\./g, '-');
+    const time = h[tk] || '00:00:00';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}(:\d{2})?$/.test(time)) continue;
+    const t = Date.parse(`${date}T${time.length === 5 ? time + ':00' : time}Z`);
+    if (Number.isFinite(t)) return t;
+  }
+  return null;
 }
 
 function resultFromArchive(a) {
@@ -228,6 +243,7 @@ export function gameFromPgn(pgn, metaOverride) {
     result: h.Result || '*',
     termination: h.Termination || '',
     date: (h.Date || '').replace(/\./g, '-').replace(/\?/g, ''),
+    playedAt: playedFromHeaders(h),
     timeControl: h.TimeControl || '',
     timeClass: timeClassOf(h.TimeControl || ''),
     openingHint: openingFromEcoUrl(h.ECOUrl) || h.Opening || '',

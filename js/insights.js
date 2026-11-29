@@ -79,7 +79,7 @@ export function gameSummary(ctx) {
   return {
     id: game.id, at: Date.now(), url: game.url || null,
     white: game.white.name, black: game.black.name, wr: game.white.rating || null, br: game.black.rating || null,
-    result: game.result, date: game.date, timeClass: game.timeClass, moves: game.moves.length,
+    result: game.result, date: game.date, played: game.playedAt || null, timeClass: game.timeClass, moves: game.moves.length,
     opening: review.opening ? review.opening.name : (game.openingHint || ''),
     you: ctx.you || null,
     acc: { w: review.accuracy.w, b: review.accuracy.b },

@@ -1,6 +1,7 @@
-// „Mein Profil“: Fortschritt, Schwächenprofil über alle analysierten Partien, Stapelanalyse der letzten
-// Partien sowie Sichern und Wiederherstellen aller Daten als Datei.
+// „Mein Profil“: Fortschritt, Schwächenprofil aus den eigenen Partien (wählbarer Zeitraum und Bedenkzeit,
+// Fehler pro Partie mit Vergleich zu vorher), Stapelanalyse sowie Sichern und Wiederherstellen aller Daten.
 import { db } from './db.js';
+import { RANGES, TIME_CLASSES, selectGames, ownGames, accuracyOf, tagRates, timeClassesIn, spanText, downsample, average } from './stats.js';
 import { syncInfo, syncNow, exportCode, importCode } from './sync.js';
 
 /** Fehlerarten mit passender Lektion und passendem Aufgaben-Thema. */
@@ -21,7 +22,6 @@ let d = null; // von der App übergebene Helfer
 let batch = null;
 
 const pct = (x) => (x == null ? '–' : Math.round(x) + ' %');
-const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
 export function initProfile(deps) {
   d = deps;
@@ -48,25 +48,61 @@ function spark(values, lo = 40, hi = 100) {
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Verlauf"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 
+/** Zahl mit deutschem Komma, z. B. 0,6 */
+const num = (x, digits = 1) => (x == null ? '–' : x.toFixed(digits).replace('.', ','));
+
+/** Änderung gegenüber vorher als kleiner Pfeil; lowerIsBetter für Fehler, sonst höher = besser. */
+function change(now, before, { lowerIsBetter = false, digits = 1, unit = '', min = 0.05 } = {}) {
+  if (before == null || now == null) return '';
+  const diff = now - before;
+  const was = `vorher ${num(before, digits)}${unit}`;
+  if (Math.abs(diff) < min) return `<small class="chg same" title="unverändert">= ${was}</small>`;
+  const good = lowerIsBetter ? diff < 0 : diff > 0;
+  return `<small class="chg ${good ? 'good' : 'bad'}" title="${good ? 'besser geworden' : 'schlechter geworden'}">${diff < 0 ? '↓' : '↑'} ${was}</small>`;
+}
+
+function profileFilter() {
+  return { range: 'n30', tc: 'all', ...d.store.get('profileFilter', {}) };
+}
+
 export async function renderProfile() {
   const esc = d.esc;
-  const metas = (await db.all('meta').catch(() => [])).map((e) => e.value).sort((a, b) => a.at - b.at);
-  const mine = metas.filter((m) => m.you && m.acc);
+  const metas = (await db.all('meta').catch(() => [])).map((e) => e.value);
+  const mine = ownGames(metas);
   const pz = d.store.get('puzzles', {});
   const lessons = d.lessonProgress();
   const activity = d.store.get('activity', {});
   const cards = (await db.all('cards').catch(() => [])).map((e) => e.value);
   const today = activity[new Date().toISOString().slice(0, 10)] || {};
 
+  // --- Auswahl: welche Partien zählen ---
+  const filter = profileFilter();
+  if (!RANGES[filter.range]) filter.range = 'n30';
+  const tcs = timeClassesIn(metas);
+  if (filter.tc !== 'all' && !tcs.some(([k]) => k === filter.tc)) filter.tc = 'all';
+  const { games, before } = selectGames(metas, filter);
+  const cmp = before.length >= 5 ? before : null; // Vergleich erst ab fünf Partien sinnvoll
+  const cmpText = filter.range === 'd90' ? 'den 90 Tagen davor' : `den ${before.length} Partien davor`;
+
   // --- Kennzahlen ---
-  const accs = mine.map((m) => m.acc[m.you]);
-  const last10 = avg(accs.slice(-10));
-  const prev10 = avg(accs.slice(-20, -10));
-  const trend = last10 != null && prev10 != null ? last10 - prev10 : null;
+  const acc = accuracyOf(games);
+  const accBefore = cmp ? accuracyOf(cmp) : null;
   const stat = (value, label, sub = '') => `<div class="stat"><b>${value}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</div>`;
-  let html = `<div class="stats">
+  const accSub = acc == null ? 'noch keine eigenen Partien'
+    : accBefore != null ? `${acc - accBefore >= 0 ? '+' : '−'}${num(Math.abs(acc - accBefore))} gegenüber ${cmpText}` : `Schnitt aus ${games.length} ${games.length === 1 ? 'Partie' : 'Partien'}`;
+  let html = '';
+  if (mine.length) {
+    const chip = (key, value, label) => `<button type="button" class="chip ${filter[key] === value ? 'on' : ''}" data-act="pf-filter" data-key="${key}" data-value="${value}" aria-pressed="${filter[key] === value}">${label}</button>`;
+    const span = spanText(games);
+    html += `<section class="pf-filter" aria-label="Welche Partien ausgewertet werden">
+      <div class="chips flat">${Object.entries(RANGES).map(([k, l]) => chip('range', k, l)).join('')}</div>
+      ${tcs.length > 1 ? `<div class="chips flat">${chip('tc', 'all', 'Alle Bedenkzeiten')}${tcs.map(([k, n]) => chip('tc', k, `${TIME_CLASSES[k]} <small>${n}</small>`)).join('')}</div>` : ''}
+      <p class="hint">Ausgewertet: <b>${games.length} ${games.length === 1 ? 'Partie' : 'Partien'}</b>${span ? ` vom ${span}` : ''}${filter.tc !== 'all' ? ` · nur ${TIME_CLASSES[filter.tc]}` : ''}, sortiert nach Spieldatum.${games.length && games.length < 8 ? ' Noch wenige Partien – die Werte schwanken stark.' : ''}</p>
+    </section>`;
+  }
+  html += `<div class="stats">
     ${stat(metas.length, 'analysierte Partien', mine.length < metas.length ? `${mine.length} mit bekannter Seite` : '')}
-    ${stat(pct(last10), 'Genauigkeit', trend == null ? 'letzte 10 Partien' : `${trend >= 0 ? '+' : ''}${trend.toFixed(1)} gegenüber davor`)}
+    ${stat(pct(acc), 'Genauigkeit', accSub)}
     ${stat(Math.round(pz.rating || 1000), 'Aufgaben-Wertung', `${pz.solved || 0} gelöst`)}
     ${stat(`${lessons.done}/${lessons.total}`, 'Lektionen')}
     ${stat(dayStreak(activity), 'Tage in Folge', `heute: ${today.puzzles || 0} Aufgaben, ${today.lessons || 0} Lektionen`)}
@@ -89,58 +125,66 @@ export async function renderProfile() {
     ? `<div class="progress"><div class="progress-fill" style="width:${(batch.done / batch.total) * 100}%"></div></div><span>${esc(batch.text)}</span><button type="button" class="btn ghost small" data-act="batch-stop">Abbrechen</button>`
     : `<button type="button" class="btn primary small" data-act="batch" data-n="5">Letzte 5</button><button type="button" class="btn soft small" data-act="batch" data-n="10">Letzte 10</button><button type="button" class="btn soft small" data-act="batch" data-n="20">Letzte 20</button><span class="hint" id="batch-msg">${d.username() ? `für „${esc(d.username())}“` : 'Trag zuerst unter „Partie analysieren“ deinen Benutzernamen ein.'}</span>`}</div></section>`;
 
-  if (mine.length) {
-    // --- Fehlerarten ---
-    const tags = {};
-    let games = 0;
-    for (const m of mine) {
-      if (!m.tags) continue;
-      games++;
-      for (const [t, n] of Object.entries(m.tags[m.you] || {})) tags[t] = (tags[t] || 0) + n;
-    }
-    const sorted = Object.entries(tags).sort((a, b) => b[1] - a[1]);
-    const max = sorted.length ? sorted[0][1] : 1;
-    html += `<section class="pf-card"><h2>Deine häufigsten Fehler</h2>${sorted.length ? `<p class="hint">Grobe Fehler aus ${games} Partien. Der oberste Balken ist dein größter Hebel.</p>
-      <div class="bars">${sorted.slice(0, 6).map(([t, n]) => {
+  if (games.length) {
+    // --- Fehlerarten: pro Partie, mit Vergleich zu vorher ---
+    const now = tagRates(games);
+    const prev = cmp ? tagRates(cmp) : null;
+    const keys = new Set(Object.keys(now.rates));
+    // Fehler, die es vorher gab und jetzt nicht mehr: als Erfolg mit anzeigen
+    if (prev) for (const [t, r] of Object.entries(prev.rates)) if (r >= 0.2) keys.add(t);
+    const rows = [...keys].map((t) => [t, now.rates[t] || 0, prev ? prev.rates[t] || 0 : null]).sort((a, b) => b[1] - a[1] || (b[2] || 0) - (a[2] || 0));
+    const max = Math.max(0.01, ...rows.map((r) => r[1]));
+    const perGame = now.games ? now.total / now.games : null;
+    const perGameBefore = prev && prev.games ? prev.total / prev.games : null;
+    html += `<section class="pf-card"><h2>Deine häufigsten Fehler</h2>${rows.length ? `<p class="hint">Grobe Fehler <b>pro Partie</b> – im Schnitt ${num(perGame)}${change(perGame, perGameBefore, { lowerIsBetter: true })}.${prev ? ` „Vorher“ = ${cmpText}, grün heißt besser geworden.` : ''} Der oberste Balken ist dein größter Hebel.</p>
+      <div class="bars">${rows.slice(0, 7).map(([t, r, p]) => {
     const info = TAGS[t] || TAGS.other;
-    return `<div class="bar-row"><span class="bar-label">${info.label}</span><div class="bar"><i style="width:${(n / max) * 100}%"></i></div><b>${n}</b>
+    return `<div class="bar-row"><span class="bar-label">${info.label}</span><div class="bar"><i style="width:${(r / max) * 100}%"></i></div><b class="rate">${num(r)}${change(r, p, { lowerIsBetter: true })}</b>
           <span class="bar-links"><button type="button" class="link" data-act="lesson" data-id="${info.lesson}">Lektion</button>${info.theme ? `<button type="button" class="link" data-act="theme" data-id="${info.theme}">Aufgaben</button>` : ''}</span></div>`;
-  }).join('')}</div>` : '<p class="hint">Keine groben Fehler in den analysierten Partien – stark!</p>'}</section>`;
+  }).join('')}</div>` : '<p class="hint">Keine groben Fehler in den ausgewerteten Partien – stark!</p>'}</section>`;
 
     // --- Partiephasen ---
-    const phase = {};
-    for (const m of mine) for (const p of m.phases || []) if (p[m.you] != null) (phase[p.name] = phase[p.name] || []).push(p[m.you]);
-    const rows = Object.entries(phase).map(([name, xs]) => [name, avg(xs)]);
-    const worst = rows.length ? rows.reduce((a, b) => (b[1] < a[1] ? b : a)) : null;
-    html += `<section class="pf-card half"><h2>Partiephasen</h2><div class="bars">${rows.map(([name, v]) =>
-      `<div class="bar-row"><span class="bar-label">${name}</span><div class="bar"><i class="${worst && worst[0] === name && rows.length > 1 ? 'warn' : ''}" style="width:${v}%"></i></div><b>${pct(v)}</b></div>`).join('')}</div>
-      ${worst && rows.length > 1 ? `<p class="hint">Am meisten verlierst du im <b>${worst[0]}</b>.</p>` : ''}</section>`;
+    const phaseOf = (list) => {
+      const out = {};
+      for (const m of list) for (const p of m.phases || []) if (p[m.you] != null) (out[p.name] = out[p.name] || []).push(p[m.you]);
+      return out;
+    };
+    const phase = phaseOf(games), phaseBefore = cmp ? phaseOf(cmp) : {};
+    const prows = Object.entries(phase).map(([name, xs]) => [name, average(xs), phaseBefore[name] ? average(phaseBefore[name]) : null]);
+    const worst = prows.length ? prows.reduce((a, b) => (b[1] < a[1] ? b : a)) : null;
+    html += `<section class="pf-card half"><h2>Partiephasen</h2><div class="bars">${prows.map(([name, v, p]) =>
+      `<div class="bar-row"><span class="bar-label">${name}</span><div class="bar"><i class="${worst && worst[0] === name && prows.length > 1 ? 'warn' : ''}" style="width:${v}%"></i></div><b class="rate">${pct(v)}${change(v, p, { digits: 0, unit: ' %', min: 1 })}</b></div>`).join('')}</div>
+      ${worst && prows.length > 1 ? `<p class="hint">Am meisten verlierst du im <b>${worst[0]}</b>.</p>` : ''}</section>`;
 
     // --- Farben und Zeit ---
     const score = (list) => (list.length ? list.reduce((s, m) => s + (m.result === '1/2-1/2' ? 0.5 : (m.result === '1-0') === (m.you === 'w') ? 1 : 0), 0) / list.length * 100 : null);
-    const white = mine.filter((m) => m.you === 'w'), black = mine.filter((m) => m.you === 'b');
-    const timed = mine.filter((m) => m.time && m.time[m.you]);
+    const white = games.filter((m) => m.you === 'w'), black = games.filter((m) => m.you === 'b');
+    const timed = games.filter((m) => m.time && m.time[m.you]);
     const trouble = timed.reduce((s, m) => s + (m.time[m.you].troubleErrors || 0), 0);
     const fast = timed.reduce((s, m) => s + (m.time[m.you].fastErrors || 0), 0);
     html += `<section class="pf-card half"><h2>Farben und Zeit</h2><ul class="pf-list">
-      <li>Mit Weiß: <b>${pct(score(white))}</b> der Punkte, Genauigkeit ${pct(avg(white.map((m) => m.acc.w)))} (${white.length} Partien)</li>
-      <li>Mit Schwarz: <b>${pct(score(black))}</b> der Punkte, Genauigkeit ${pct(avg(black.map((m) => m.acc.b)))} (${black.length} Partien)</li>
-      ${timed.length ? `<li>Grobe Fehler in Zeitnot: <b>${trouble}</b> · blitzschnell gezogene Fehler: <b>${fast}</b></li>` : ''}
+      <li>Mit Weiß: <b>${pct(score(white))}</b> der Punkte, Genauigkeit ${pct(accuracyOf(white))} (${white.length} ${white.length === 1 ? 'Partie' : 'Partien'})</li>
+      <li>Mit Schwarz: <b>${pct(score(black))}</b> der Punkte, Genauigkeit ${pct(accuracyOf(black))} (${black.length} ${black.length === 1 ? 'Partie' : 'Partien'})</li>
+      ${timed.length ? `<li>Grobe Fehler in Zeitnot: <b>${num(trouble / timed.length)}</b> pro Partie · blitzschnell gezogene Fehler: <b>${num(fast / timed.length)}</b> pro Partie</li>` : ''}
     </ul></section>`;
 
     // --- Verlauf und Eröffnungen ---
-    html += `<section class="pf-card half"><h2>Genauigkeit im Verlauf</h2>${accs.length >= 2 ? `<div class="spark-wrap">${spark(accs.slice(-30))}</div><p class="hint">Deine letzten ${Math.min(30, accs.length)} Partien, älteste links.</p>` : '<p class="hint">Ab zwei Partien erscheint hier eine Kurve.</p>'}</section>`;
+    const accs = games.map((m) => m.acc[m.you]);
+    html += `<section class="pf-card half"><h2>Genauigkeit im Verlauf</h2>${accs.length >= 2 ? `<div class="spark-wrap">${spark(downsample(accs))}</div><p class="hint">${accs.length > 40 ? `${accs.length} Partien, gemittelt` : `${accs.length} Partien`} nach Spieldatum, älteste links.</p>` : '<p class="hint">Ab zwei Partien erscheint hier eine Kurve.</p>'}</section>`;
     const ops = {};
-    for (const m of mine) {
+    for (const m of games) {
       const name = (m.opening || 'Unbekannt').split(':')[0];
       (ops[name] = ops[name] || []).push(m);
     }
     const top = Object.entries(ops).sort((a, b) => b[1].length - a[1].length).slice(0, 6);
     html += `<section class="pf-card half"><h2>Deine Eröffnungen</h2><table class="pf-table"><tr><th>Eröffnung</th><th>Partien</th><th>Punkte</th><th>Genauigkeit</th></tr>
-      ${top.map(([name, list]) => `<tr><td>${esc(name)}</td><td>${list.length}</td><td>${pct(score(list))}</td><td>${pct(avg(list.map((m) => m.acc[m.you])))}</td></tr>`).join('')}</table></section>`;
+      ${top.map(([name, list]) => `<tr><td>${esc(name)}</td><td>${list.length}</td><td>${pct(score(list))}</td><td>${pct(accuracyOf(list))}</td></tr>`).join('')}</table></section>`;
+  } else if (mine.length) {
+    html += '<section class="pf-card"><h2>Dein Schwächenprofil</h2><p class="hint">In diesem Zeitraum gibt es keine analysierten Partien. Wähl oben einen längeren Zeitraum oder „Alle“.</p></section>';
   } else {
     html += '<section class="pf-card"><h2>Dein Schwächenprofil</h2><p class="hint">Sobald du eigene Partien analysiert hast und der Coach weiß, welche Seite du warst, erscheinen hier deine häufigsten Fehler, deine schwächste Partiephase und deine Eröffnungen.</p></section>';
   }
+  const accs = mine.map((m) => m.acc[m.you]);
 
   // --- Aufgaben nach Thema ---
   const themes = Object.entries(pz.themes || {}).filter(([, v]) => v.n >= 3).sort((a, b) => a[1].ok / a[1].n - b[1].ok / b[1].n);
@@ -214,6 +258,11 @@ async function onClick(e) {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const act = b.dataset.act;
+  if (act === 'pf-filter') {
+    d.store.set('profileFilter', { ...profileFilter(), [b.dataset.key]: b.dataset.value });
+    renderProfile();
+    return;
+  }
   if (act === 'lesson') location.hash = '#lektion/' + b.dataset.id;
   else if (act === 'theme') d.openTheme(b.dataset.id);
   else if (act === 'export') exportData(b);
